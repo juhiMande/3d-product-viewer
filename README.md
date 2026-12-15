@@ -7,7 +7,7 @@ A small MERN app for looking at GLB / glTF product models in the browser. You ca
 - **Database:** MongoDB (local or Atlas)
 
 Live demo: `<add Vercel link>`
-API: `<add Render link>`
+API: `<add API link>`
 
 ![Architecture](docs/architecture.png)
 
@@ -145,6 +145,7 @@ The saved document gets `createdAt` / `updatedAt` timestamps from Mongoose.
 │   │   ├── utils/           HttpError, GLB/glTF file checks
 │   │   ├── app.js           express app (exported for tests)
 │   │   └── index.js         connects to DB and starts listening
+│   ├── api/index.js         Vercel serverless entry
 │   ├── test/
 │   └── uploads/             uploaded files end up here
 ├── docs/                    technical document + architecture diagram
@@ -153,35 +154,41 @@ The saved document gets `createdAt` / `updatedAt` timestamps from Mongoose.
 
 ## Deployment
 
-**1. MongoDB Atlas**
-Create a free M0 cluster, add a database user, and under Network Access allow `0.0.0.0/0` (Render does not have fixed outbound IPs on the free plan). Copy the connection string.
+Two options. Both use MongoDB Atlas and put the client on Vercel.
 
-**2. API on Render**
-New > Web Service > connect the repo (or use New > Blueprint, it picks up `render.yaml`).
-- Root directory: `server`
-- Build command: `npm ci`
-- Start command: `npm start`
-- Environment variables:
-  - `MONGO_URI` = Atlas connection string
-  - `CLIENT_ORIGIN` = your Vercel URL, e.g. `https://product-viewer.vercel.app`
-  - `PUBLIC_BASE_URL` = the Render URL, e.g. `https://product-viewer-api.onrender.com`
+**MongoDB Atlas (both options)**
+Create a free M0 cluster and a database user. Under Network Access allow `0.0.0.0/0`, because neither Vercel nor Render free plans have fixed IPs. Copy the connection string and add a database name before the `?`, e.g. `.../product-viewer?retryWrites=true&w=majority`.
 
-Note: the free Render plan has no persistent disk, so uploaded files are wiped when the service restarts or redeploys (the MongoDB records stay). For a demo that is fine. For anything longer, attach a Render disk at `server/uploads` (paid plan) or move storage to S3, which only means swapping the multer storage engine.
+### Option A: client and API both on Vercel
 
-**3. Client on Vercel**
-New Project > import the repo.
-- Root directory: `client`
-- Framework preset: Vite (build `npm run build`, output `dist`)
-- Environment variable: `VITE_API_URL` = the Render URL
+The API runs as a serverless function (`server/api/index.js`, routed by `server/vercel.json`). Vercel has no writable disk and limits request bodies to 4.5 MB, so uploaded models go to **Vercel Blob**: the browser uploads the file straight to Blob, then the API checks the bytes and saves the record in MongoDB.
 
-After the first deploy, put the final Vercel URL into `CLIENT_ORIGIN` on Render and redeploy the API so CORS allows it.
+1. **API project:** Vercel > Add New > Project > import the repo.
+   - Root Directory: `server`
+   - Framework Preset: Other (leave build settings empty)
+   - Environment variables: `MONGO_URI`, `CLIENT_ORIGIN` (fill in after step 3, use `*` for now), `MAX_UPLOAD_MB` = `50`
+   - Deploy. Open `https://<api-project>.vercel.app/api/health`
+2. **Blob store:** in the API project go to Storage > Create > Blob > connect it to the project. This adds `BLOB_READ_WRITE_TOKEN`. Redeploy (Deployments > ... > Redeploy). `/api/health` should now show `"storage":"blob"` and `"db":"connected"`.
+3. **Client project:** Add New > Project > import the same repo again.
+   - Root Directory: `client`
+   - Framework Preset: Vite
+   - Environment variable: `VITE_API_URL` = `https://<api-project>.vercel.app`
+4. Set `CLIENT_ORIGIN` on the API project to the client URL (e.g. `https://product-viewer.vercel.app`) and redeploy the API.
 
-Netlify works the same way: base directory `client`, build `npm run build`, publish `client/dist`, same env variable.
+### Option B: client on Vercel, API on Render
+
+New > Web Service on Render (or New > Blueprint, which reads `render.yaml`).
+- Root directory `server`, build `npm ci`, start `npm start`
+- Env: `MONGO_URI`, `CLIENT_ORIGIN` (Vercel URL), `PUBLIC_BASE_URL` (Render URL)
+
+Files are stored on the instance disk here, which is wiped on restart on the free plan. Then deploy the client as in step 3 above with `VITE_API_URL` = the Render URL.
+
+Netlify works for the client too: base directory `client`, build `npm run build`, publish `client/dist`.
 
 ## Known limits
 
 - A `.gltf` that points to separate `.bin` or texture files can't be uploaded as one file. The API detects this and asks for a `.glb` instead.
-- The free Render instance sleeps after 15 minutes idle, so the first request after that takes ~30 seconds.
+- The free Render instance sleeps after 15 minutes idle, so the first request after that takes ~30 seconds. On Vercel the first request after idle is slower too (cold start + MongoDB connect).
 - No authentication. Saved views are global, which is fine for a demo but would need users/ownership in a real product.
 
 ## Credits

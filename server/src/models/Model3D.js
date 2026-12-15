@@ -7,6 +7,9 @@ const model3DSchema = new mongoose.Schema(
     fileName: { type: String, required: true, unique: true },
     format: { type: String, enum: ['glb', 'gltf'], required: true },
     size: { type: Number, required: true },
+    storage: { type: String, enum: ['disk', 'blob'], default: 'disk' },
+    // full URL for blob storage; disk files get their URL built per request
+    url: { type: String },
   },
   { timestamps: true }
 );
@@ -18,7 +21,7 @@ model3DSchema.methods.toDTO = function toDTO(baseUrl) {
     fileName: this.fileName,
     format: this.format,
     size: this.size,
-    url: `${baseUrl}/uploads/${this.fileName}`,
+    url: this.url || `${baseUrl}/uploads/${this.fileName}`,
     createdAt: this.createdAt,
   };
 };

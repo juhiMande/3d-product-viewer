@@ -23,6 +23,7 @@ export default function App() {
   const [pendingPoint, setPendingPoint] = useState(null);
 
   const [apiOnline, setApiOnline] = useState(false);
+  const [storage, setStorage] = useState('disk');
   const [views, setViews] = useState([]);
   const [activeViewId, setActiveViewId] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -157,6 +158,7 @@ export default function App() {
         if (!alive) return;
         const ok = h.db === 'connected';
         setApiOnline(ok);
+        setStorage(h.storage || 'disk');
         if (!ok) return;
         await refreshViews();
 
@@ -210,7 +212,10 @@ export default function App() {
 
     setUploadProgress(0);
     try {
-      const uploaded = await api.uploadModel(file, setUploadProgress);
+      const uploaded =
+        storage === 'blob'
+          ? await api.uploadModelToBlob(file, setUploadProgress)
+          : await api.uploadModel(file, setUploadProgress);
       // keep displaying the blob (no reload), but remember the server copy for saving
       setModel((m) => (m.url === localUrl ? { ...m, id: uploaded.id, remoteUrl: uploaded.url, source: 'upload' } : m));
       notify('Model uploaded');

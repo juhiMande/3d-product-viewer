@@ -49,7 +49,7 @@ export function createApp() {
   );
 
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', db: dbState(), uptime: Math.round(process.uptime()) });
+    res.json({ status: 'ok', db: dbState(), storage: env.storage, uptime: Math.round(process.uptime()) });
   });
 
   app.use('/api/models', modelRoutes);

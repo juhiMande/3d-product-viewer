@@ -15,6 +15,9 @@ const env = {
   maxUploadBytes: (Number(process.env.MAX_UPLOAD_MB) || 50) * 1024 * 1024,
   uploadDir: process.env.UPLOAD_DIR || path.join(root, 'uploads'),
   isProd: process.env.NODE_ENV === 'production',
+  // On Vercel the filesystem is read-only, so files go to Vercel Blob instead.
+  // Having the token set is what switches the mode.
+  storage: process.env.BLOB_READ_WRITE_TOKEN ? 'blob' : 'disk',
 };
 
 export default env;

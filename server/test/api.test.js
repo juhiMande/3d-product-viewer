@@ -165,6 +165,12 @@ describe('with database "connected"', () => {
   });
 });
 
+describe('blob routes in disk mode', () => {
+  it('are switched off', async () => {
+    await request(app).post('/api/models/blob-token').send({}).expect(404);
+  });
+});
+
 describe('with database down', () => {
   it('fails fast with 503 instead of hanging', async () => {
     const res = await request(app).get('/api/settings').expect(503);

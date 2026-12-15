@@ -5,14 +5,20 @@ import env from '../config/env.js';
 import { badRequest } from '../utils/httpError.js';
 import { extOf, isAllowedName } from '../utils/modelFile.js';
 
-fs.mkdirSync(env.uploadDir, { recursive: true });
-
-const storage = multer.diskStorage({
-  destination: env.uploadDir,
-  filename(_req, file, cb) {
-    cb(null, `${crypto.randomUUID()}${extOf(file.originalname)}`);
-  },
-});
+// Disk mode streams straight to /uploads. Blob mode keeps the file in memory
+// and the controller pushes it to Vercel Blob (Vercel caps bodies at 4.5 MB anyway).
+let storage;
+if (env.storage === 'disk') {
+  fs.mkdirSync(env.uploadDir, { recursive: true });
+  storage = multer.diskStorage({
+    destination: env.uploadDir,
+    filename(_req, file, cb) {
+      cb(null, `${crypto.randomUUID()}${extOf(file.originalname)}`);
+    },
+  });
+} else {
+  storage = multer.memoryStorage();
+}
 
 const multerUpload = multer({
   storage,

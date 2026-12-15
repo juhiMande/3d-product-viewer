@@ -1,0 +1,1610 @@
+From 9a0481ac487b213270ad494e4601227c4f8fb317 Mon Sep 17 00:00:00 2001
+From: Juhi Manjre <juhimande0008@gmail.com>
+Date: Tue, 15 Dec 2026 09:23:01 +0000
+Subject: [PATCH] Support deploying the API on Vercel with Vercel Blob storage
+
+---
+ README.md                                   |  49 +--
+ client/package-lock.json                    | 352 ++++++++++++++++++++
+ client/package.json                         |   1 +
+ client/src/App.jsx                          |   7 +-
+ client/src/api/client.js                    |  17 +
+ server/.env.example                         |   4 +
+ server/api/index.js                         |  16 +
+ server/package-lock.json                    | 352 ++++++++++++++++++++
+ server/package.json                         |   1 +
+ server/src/app.js                           |   2 +-
+ server/src/config/db.js                     |  22 +-
+ server/src/config/env.js                    |   3 +
+ server/src/controllers/models.controller.js |  88 ++++-
+ server/src/middleware/upload.js             |  22 +-
+ server/src/models/Model3D.js                |   5 +-
+ server/src/routes/models.routes.js          |  22 +-
+ server/src/utils/modelFile.js               |  78 +++--
+ server/test/api.test.js                     |   6 +
+ server/vercel.json                          |   4 +
+ 19 files changed, 973 insertions(+), 78 deletions(-)
+ create mode 100644 server/api/index.js
+ create mode 100644 server/vercel.json
+
+diff --git a/README.md b/README.md
+index ed32c9f..aede726 100644
+--- a/README.md
++++ b/README.md
+@@ -7,7 +7,7 @@ A small MERN app for looking at GLB / glTF product models in the browser. You ca
+ - **Database:** MongoDB (local or Atlas)
+ 
+ Live demo: `<add Vercel link>`
+-API: `<add Render link>`
++API: `<add API link>`
+ 
+ ![Architecture](docs/architecture.png)
+ 
+@@ -145,6 +145,7 @@ The saved document gets `createdAt` / `updatedAt` timestamps from Mongoose.
+ │   │   ├── utils/           HttpError, GLB/glTF file checks
+ │   │   ├── app.js           express app (exported for tests)
+ │   │   └── index.js         connects to DB and starts listening
++│   ├── api/index.js         Vercel serverless entry
+ │   ├── test/
+ │   └── uploads/             uploaded files end up here
+ ├── docs/                    technical document + architecture diagram
+@@ -153,35 +154,41 @@ The saved document gets `createdAt` / `updatedAt` timestamps from Mongoose.
+ 
+ ## Deployment
+ 
+-**1. MongoDB Atlas**
+-Create a free M0 cluster, add a database user, and under Network Access allow `0.0.0.0/0` (Render does not have fixed outbound IPs on the free plan). Copy the connection string.
++Two options. Both use MongoDB Atlas and put the client on Vercel.
+ 
+-**2. API on Render**
+-New > Web Service > connect the repo (or use New > Blueprint, it picks up `render.yaml`).
+-- Root directory: `server`
+-- Build command: `npm ci`
+-- Start command: `npm start`
+-- Environment variables:
+-  - `MONGO_URI` = Atlas connection string
+-  - `CLIENT_ORIGIN` = your Vercel URL, e.g. `https://product-viewer.vercel.app`
+-  - `PUBLIC_BASE_URL` = the Render URL, e.g. `https://product-viewer-api.onrender.com`
++**MongoDB Atlas (both options)**
++Create a free M0 cluster and a database user. Under Network Access allow `0.0.0.0/0`, because neither Vercel nor Render free plans have fixed IPs. Copy the connection string and add a database name before the `?`, e.g. `.../product-viewer?retryWrites=true&w=majority`.
+ 
+-Note: the free Render plan has no persistent disk, so uploaded files are wiped when the service restarts or redeploys (the MongoDB records stay). For a demo that is fine. For anything longer, attach a Render disk at `server/uploads` (paid plan) or move storage to S3, which only means swapping the multer storage engine.
++### Option A: client and API both on Vercel
+ 
+-**3. Client on Vercel**
+-New Project > import the repo.
+-- Root directory: `client`
+-- Framework preset: Vite (build `npm run build`, output `dist`)
+-- Environment variable: `VITE_API_URL` = the Render URL
++The API runs as a serverless function (`server/api/index.js`, routed by `server/vercel.json`). Vercel has no writable disk and limits request bodies to 4.5 MB, so uploaded models go to **Vercel Blob**: the browser uploads the file straight to Blob, then the API checks the bytes and saves the record in MongoDB.
+ 
+-After the first deploy, put the final Vercel URL into `CLIENT_ORIGIN` on Render and redeploy the API so CORS allows it.
++1. **API project:** Vercel > Add New > Project > import the repo.
++   - Root Directory: `server`
++   - Framework Preset: Other (leave build settings empty)
++   - Environment variables: `MONGO_URI`, `CLIENT_ORIGIN` (fill in after step 3, use `*` for now), `MAX_UPLOAD_MB` = `50`
++   - Deploy. Open `https://<api-project>.vercel.app/api/health`
++2. **Blob store:** in the API project go to Storage > Create > Blob > connect it to the project. This adds `BLOB_READ_WRITE_TOKEN`. Redeploy (Deployments > ... > Redeploy). `/api/health` should now show `"storage":"blob"` and `"db":"connected"`.
++3. **Client project:** Add New > Project > import the same repo again.
++   - Root Directory: `client`
++   - Framework Preset: Vite
++   - Environment variable: `VITE_API_URL` = `https://<api-project>.vercel.app`
++4. Set `CLIENT_ORIGIN` on the API project to the client URL (e.g. `https://product-viewer.vercel.app`) and redeploy the API.
+ 
+-Netlify works the same way: base directory `client`, build `npm run build`, publish `client/dist`, same env variable.
++### Option B: client on Vercel, API on Render
++
++New > Web Service on Render (or New > Blueprint, which reads `render.yaml`).
++- Root directory `server`, build `npm ci`, start `npm start`
++- Env: `MONGO_URI`, `CLIENT_ORIGIN` (Vercel URL), `PUBLIC_BASE_URL` (Render URL)
++
++Files are stored on the instance disk here, which is wiped on restart on the free plan. Then deploy the client as in step 3 above with `VITE_API_URL` = the Render URL.
++
++Netlify works for the client too: base directory `client`, build `npm run build`, publish `client/dist`.
+ 
+ ## Known limits
+ 
+ - A `.gltf` that points to separate `.bin` or texture files can't be uploaded as one file. The API detects this and asks for a `.glb` instead.
+-- The free Render instance sleeps after 15 minutes idle, so the first request after that takes ~30 seconds.
++- The free Render instance sleeps after 15 minutes idle, so the first request after that takes ~30 seconds. On Vercel the first request after idle is slower too (cold start + MongoDB connect).
+ - No authentication. Saved views are global, which is fine for a demo but would need users/ownership in a real product.
+ 
+ ## Credits
+diff --git a/client/package-lock.json b/client/package-lock.json
+index 594b11d..b067c2b 100644
+--- a/client/package-lock.json
++++ b/client/package-lock.json
+@@ -8,6 +8,7 @@
+       "name": "product-viewer-client",
+       "version": "1.0.0",
+       "dependencies": {
++        "@vercel/blob": "^2.9.0",
+         "react": "^19.1.0",
+         "react-dom": "^19.1.0",
+         "three": "^0.180.0"
+@@ -1214,6 +1215,59 @@
+       "dev": true,
+       "license": "MIT"
+     },
++    "node_modules/@vercel/blob": {
++      "version": "2.9.0",
++      "resolved": "https://registry.npmjs.org/@vercel/blob/-/blob-2.9.0.tgz",
++      "integrity": "sha512-o+1CMRlT8/RvGo1aGkFv40F7v3MLdSOaVaIccepBXWrXgonKId3hHKSKGQ+iBDPoSe03crmHfhpHtTs0CCXiig==",
++      "license": "Apache-2.0",
++      "dependencies": {
++        "@vercel/oidc": "^3.6.1",
++        "async-retry": "^1.3.3",
++        "is-buffer": "^2.0.5",
++        "is-node-process": "^1.2.0",
++        "throttleit": "^2.1.0",
++        "undici": "^6.23.0"
++      },
++      "engines": {
++        "node": ">=20.0.0"
++      }
++    },
++    "node_modules/@vercel/cli-config": {
++      "version": "0.3.1",
++      "resolved": "https://registry.npmjs.org/@vercel/cli-config/-/cli-config-0.3.1.tgz",
++      "integrity": "sha512-sISbygqlFXYb8qfPu/+2Cf/A8IjrlAuZePdag3EDQr2PRA455s7UZtl9Ro674CWsB/saBRmz3jEkw0YsQs8OoQ==",
++      "license": "Apache-2.0",
++      "dependencies": {
++        "xdg-app-paths": "5",
++        "zod": "4.1.11"
++      }
++    },
++    "node_modules/@vercel/cli-exec": {
++      "version": "1.0.1",
++      "resolved": "https://registry.npmjs.org/@vercel/cli-exec/-/cli-exec-1.0.1.tgz",
++      "integrity": "sha512-g9XerViJ/paZujufXYcu5XYI2vU2rtB4sgdpjUHde5RnOkdmpu0ngH46LCFGHoPXO/C+qDPSczIHIRN+8Q2YKQ==",
++      "license": "Apache-2.0",
++      "dependencies": {
++        "execa": "5.1.1"
++      },
++      "engines": {
++        "node": ">= 18"
++      }
++    },
++    "node_modules/@vercel/oidc": {
++      "version": "3.8.10",
++      "resolved": "https://registry.npmjs.org/@vercel/oidc/-/oidc-3.8.10.tgz",
++      "integrity": "sha512-sPw1kIfQEA6/2dB+zlAJHnhhNBRJ8t/t4HfFvKO+g0EPBA7NbCKyGovuhgAV6Mnl865ka7HqCEguIy596czdAw==",
++      "license": "Apache-2.0",
++      "dependencies": {
++        "@vercel/cli-config": "0.3.1",
++        "@vercel/cli-exec": "1.0.1",
++        "jose": "^5.9.6"
++      },
++      "engines": {
++        "node": ">= 20"
++      }
++    },
+     "node_modules/@vitejs/plugin-react": {
+       "version": "5.2.0",
+       "resolved": "https://registry.npmjs.org/@vitejs/plugin-react/-/plugin-react-5.2.0.tgz",
+@@ -1235,6 +1289,15 @@
+         "vite": "^4.2.0 || ^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0"
+       }
+     },
++    "node_modules/async-retry": {
++      "version": "1.3.3",
++      "resolved": "https://registry.npmjs.org/async-retry/-/async-retry-1.3.3.tgz",
++      "integrity": "sha512-wfr/jstw9xNi/0teMHrRW7dsz3Lt5ARhYNZ2ewpadnhaIp5mbALhOAP+EAdsC7t4Z6wqsDVv9+W6gm1Dk9mEyw==",
++      "license": "MIT",
++      "dependencies": {
++        "retry": "0.13.1"
++      }
++    },
+     "node_modules/baseline-browser-mapping": {
+       "version": "2.11.44",
+       "resolved": "https://registry.npmjs.org/baseline-browser-mapping/-/baseline-browser-mapping-2.11.44.tgz",
+@@ -1310,6 +1373,20 @@
+       "dev": true,
+       "license": "MIT"
+     },
++    "node_modules/cross-spawn": {
++      "version": "7.1.2",
++      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz",
++      "integrity": "sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==",
++      "license": "MIT",
++      "dependencies": {
++        "path-key": "^3.1.0",
++        "shebang-command": "^2.0.0",
++        "which": "^2.0.1"
++      },
++      "engines": {
++        "node": ">= 8"
++      }
++    },
+     "node_modules/debug": {
+       "version": "4.4.3",
+       "resolved": "https://registry.npmjs.org/debug/-/debug-4.4.3.tgz",
+@@ -1387,6 +1464,29 @@
+         "node": ">=6"
+       }
+     },
++    "node_modules/execa": {
++      "version": "5.1.1",
++      "resolved": "https://registry.npmjs.org/execa/-/execa-5.1.1.tgz",
++      "integrity": "sha512-8uSpZZocAZRBAPIEINJj3Lo9HyGitllczc27Eh5YYojjMFMn8yHMDMaUHE2Jqfq05D/wucwI4JGURyXt1vchyg==",
++      "license": "MIT",
++      "dependencies": {
++        "cross-spawn": "^7.0.3",
++        "get-stream": "^6.0.0",
++        "human-signals": "^2.1.0",
++        "is-stream": "^2.0.0",
++        "merge-stream": "^2.0.0",
++        "npm-run-path": "^4.0.1",
++        "onetime": "^5.1.2",
++        "signal-exit": "^3.0.3",
++        "strip-final-newline": "^2.0.0"
++      },
++      "engines": {
++        "node": ">=10"
++      },
++      "funding": {
++        "url": "https://github.com/sindresorhus/execa?sponsor=1"
++      }
++    },
+     "node_modules/fdir": {
+       "version": "6.5.0",
+       "resolved": "https://registry.npmjs.org/fdir/-/fdir-6.5.0.tgz",
+@@ -1430,6 +1530,83 @@
+         "node": ">=6.9.0"
+       }
+     },
++    "node_modules/get-stream": {
++      "version": "6.0.1",
++      "resolved": "https://registry.npmjs.org/get-stream/-/get-stream-6.0.1.tgz",
++      "integrity": "sha512-ts6Wi+2j3jQjqi70w5AlN8DFnkSwC+MqmxEzdEALB2qXZYV3X/b1CTfgPLGJNMeAWxdPfU8FO1ms3NUfaHCPYg==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=10"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/sindresorhus"
++      }
++    },
++    "node_modules/human-signals": {
++      "version": "2.1.0",
++      "resolved": "https://registry.npmjs.org/human-signals/-/human-signals-2.1.0.tgz",
++      "integrity": "sha512-B4FFZ6q/T2jhhksgkbEW3HBvWIfDW85snkQgawt07S7J5QXTk6BkNV+0yAeZrM5QpMAdYlocGoljn0sJ/WQkFw==",
++      "license": "Apache-2.0",
++      "engines": {
++        "node": ">=10.17.0"
++      }
++    },
++    "node_modules/is-buffer": {
++      "version": "2.0.5",
++      "resolved": "https://registry.npmjs.org/is-buffer/-/is-buffer-2.0.5.tgz",
++      "integrity": "sha512-i2R6zNFDwgEHJyQUtJEk0XFi1i0dPFn/oqjK3/vPCcDeJvW5NQ83V8QbicfF1SupOaB0h8ntgBC2YiE7dfyctQ==",
++      "funding": [
++        {
++          "type": "github",
++          "url": "https://github.com/sponsors/feross"
++        },
++        {
++          "type": "patreon",
++          "url": "https://www.patreon.com/feross"
++        },
++        {
++          "type": "consulting",
++          "url": "https://feross.org/support"
++        }
++      ],
++      "license": "MIT",
++      "engines": {
++        "node": ">=4"
++      }
++    },
++    "node_modules/is-node-process": {
++      "version": "1.2.0",
++      "resolved": "https://registry.npmjs.org/is-node-process/-/is-node-process-1.2.0.tgz",
++      "integrity": "sha512-Vg4o6/fqPxIjtxgUH5QLJhwZ7gW5diGCVlXpuUfELC62CuxM1iHcRe51f2W1FDy04Ai4KJkagKjx3XaqyfRKXw==",
++      "license": "MIT"
++    },
++    "node_modules/is-stream": {
++      "version": "2.0.1",
++      "resolved": "https://registry.npmjs.org/is-stream/-/is-stream-2.0.1.tgz",
++      "integrity": "sha512-hFoiJiTl63nn+kstHGBtewWSKnQLpyb155KHheA1l39uvtO9nWIop1p3udqPcUd/xbF1VLMO4n7OI6p7RbngDg==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=8"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/sindresorhus"
++      }
++    },
++    "node_modules/isexe": {
++      "version": "2.0.0",
++      "resolved": "https://registry.npmjs.org/isexe/-/isexe-2.0.0.tgz",
++      "integrity": "sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==",
++      "license": "ISC"
++    },
++    "node_modules/jose": {
++      "version": "5.10.0",
++      "resolved": "https://registry.npmjs.org/jose/-/jose-5.10.0.tgz",
++      "integrity": "sha512-s+3Al/p9g32Iq+oqXxkW//7jk2Vig6FF1CFqzVXoTUXt2qz89YWbL+OwS17NFYEvxC35n0FKeGO2LGYSxeM2Gg==",
++      "license": "MIT",
++      "funding": {
++        "url": "https://github.com/sponsors/panva"
++      }
++    },
+     "node_modules/js-tokens": {
+       "version": "4.0.0",
+       "resolved": "https://registry.npmjs.org/js-tokens/-/js-tokens-4.0.0.tgz",
+@@ -1473,6 +1650,21 @@
+         "yallist": "^3.0.2"
+       }
+     },
++    "node_modules/merge-stream": {
++      "version": "2.0.0",
++      "resolved": "https://registry.npmjs.org/merge-stream/-/merge-stream-2.0.0.tgz",
++      "integrity": "sha512-abv/qOcuPfk3URPfDzmZU1LKmuw8kT+0nIHvKrKgFrwifol/doWcdA4ZqsWQ8ENrFKkd67Mfpo/LovbIUsbt3w==",
++      "license": "MIT"
++    },
++    "node_modules/mimic-fn": {
++      "version": "2.1.0",
++      "resolved": "https://registry.npmjs.org/mimic-fn/-/mimic-fn-2.1.0.tgz",
++      "integrity": "sha512-OqbOk5oEQeAZ8WXWydlu9HJjz9WVdEIvamMCcXmuqUYjTknH/sqsWvhQ3vgwKFRR1HpjvNBKQ37nbJgYzGqGcg==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=6"
++      }
++    },
+     "node_modules/ms": {
+       "version": "2.1.3",
+       "resolved": "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz",
+@@ -1509,6 +1701,51 @@
+         "node": ">=18"
+       }
+     },
++    "node_modules/npm-run-path": {
++      "version": "4.0.1",
++      "resolved": "https://registry.npmjs.org/npm-run-path/-/npm-run-path-4.0.1.tgz",
++      "integrity": "sha512-S48WzZW777zhNIrn7gxOlISNAqi9ZC/uQFnRdbeIHhZhCA6UqpkOT8T1G7BvfdgP4Er8gF4sUbaS0i7QvIfCWw==",
++      "license": "MIT",
++      "dependencies": {
++        "path-key": "^3.0.0"
++      },
++      "engines": {
++        "node": ">=8"
++      }
++    },
++    "node_modules/onetime": {
++      "version": "5.1.2",
++      "resolved": "https://registry.npmjs.org/onetime/-/onetime-5.1.2.tgz",
++      "integrity": "sha512-kbpaSSGJTWdAY5KPVeMOKXSrPtr8C8C7wodJbcsd51jRnmD+GZu8Y0VoU6Dm5Z4vWr0Ig/1NKuWRKf7j5aaYSg==",
++      "license": "MIT",
++      "dependencies": {
++        "mimic-fn": "^2.1.0"
++      },
++      "engines": {
++        "node": ">=6"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/sindresorhus"
++      }
++    },
++    "node_modules/os-paths": {
++      "version": "4.4.0",
++      "resolved": "https://registry.npmjs.org/os-paths/-/os-paths-4.4.0.tgz",
++      "integrity": "sha512-wrAwOeXp1RRMFfQY8Sy7VaGVmPocaLwSFOYCGKSyo8qmJ+/yaafCl5BCA1IQZWqFSRBrKDYFeR9d/VyQzfH/jg==",
++      "license": "MIT",
++      "engines": {
++        "node": ">= 6.0"
++      }
++    },
++    "node_modules/path-key": {
++      "version": "3.1.1",
++      "resolved": "https://registry.npmjs.org/path-key/-/path-key-3.1.1.tgz",
++      "integrity": "sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=8"
++      }
++    },
+     "node_modules/picocolors": {
+       "version": "1.1.1",
+       "resolved": "https://registry.npmjs.org/picocolors/-/picocolors-1.1.1.tgz",
+@@ -1589,6 +1826,15 @@
+         "node": ">=0.10.0"
+       }
+     },
++    "node_modules/retry": {
++      "version": "0.13.1",
++      "resolved": "https://registry.npmjs.org/retry/-/retry-0.13.1.tgz",
++      "integrity": "sha512-XQBQ3I8W1Cge0Seh+6gjj03LbmRFWuoszgK9ooCpwYIrhhoO80pfq4cUkU5DkknwfOfFteRwlZ56PYOGYyFWdg==",
++      "license": "MIT",
++      "engines": {
++        "node": ">= 4"
++      }
++    },
+     "node_modules/rollup": {
+       "version": "4.71.0",
+       "resolved": "https://registry.npmjs.org/rollup/-/rollup-4.71.0.tgz",
+@@ -1651,6 +1897,33 @@
+         "semver": "bin/semver.js"
+       }
+     },
++    "node_modules/shebang-command": {
++      "version": "2.0.0",
++      "resolved": "https://registry.npmjs.org/shebang-command/-/shebang-command-2.0.0.tgz",
++      "integrity": "sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA==",
++      "license": "MIT",
++      "dependencies": {
++        "shebang-regex": "^3.0.0"
++      },
++      "engines": {
++        "node": ">=8"
++      }
++    },
++    "node_modules/shebang-regex": {
++      "version": "3.0.0",
++      "resolved": "https://registry.npmjs.org/shebang-regex/-/shebang-regex-3.0.0.tgz",
++      "integrity": "sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=8"
++      }
++    },
++    "node_modules/signal-exit": {
++      "version": "3.0.7",
++      "resolved": "https://registry.npmjs.org/signal-exit/-/signal-exit-3.0.7.tgz",
++      "integrity": "sha512-wnD2ZE+l+SPC/uoS0vXeE9L1+0wuaMqKlfz9AMUo38JsyLSBWSFcHR1Rri62LZc12vLr1gb3jl7iwQhgwpAbGQ==",
++      "license": "ISC"
++    },
+     "node_modules/source-map-js": {
+       "version": "1.3.0",
+       "resolved": "https://registry.npmjs.org/source-map-js/-/source-map-js-1.3.0.tgz",
+@@ -1661,12 +1934,33 @@
+         "node": ">=6.0.0"
+       }
+     },
++    "node_modules/strip-final-newline": {
++      "version": "2.0.0",
++      "resolved": "https://registry.npmjs.org/strip-final-newline/-/strip-final-newline-2.0.0.tgz",
++      "integrity": "sha512-BrpvfNAE3dcvq7ll3xVumzjKjZQ5tI1sEUIKr3Uoks0XUl45St3FlatVqef9prk4jRDzhW6WZg+3bk93y6pLjA==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=6"
++      }
++    },
+     "node_modules/three": {
+       "version": "0.180.0",
+       "resolved": "https://registry.npmjs.org/three/-/three-0.180.0.tgz",
+       "integrity": "sha512-o+qycAMZrh+TsE01GqWUxUIKR1AL0S8pq7zDkYOQw8GqfX8b8VoCKYUoHbhiX5j+7hr8XsuHDVU6+gkQJQKg9w==",
+       "license": "MIT"
+     },
++    "node_modules/throttleit": {
++      "version": "2.1.0",
++      "resolved": "https://registry.npmjs.org/throttleit/-/throttleit-2.1.0.tgz",
++      "integrity": "sha512-nt6AMGKW1p/70DF/hGBdJB57B8Tspmbp5gfJ8ilhLnt7kkr2ye7hzD6NVG8GGErk2HWF34igrL2CXmNIkzKqKw==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=18"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/sindresorhus"
++      }
++    },
+     "node_modules/tinyglobby": {
+       "version": "0.2.17",
+       "resolved": "https://registry.npmjs.org/tinyglobby/-/tinyglobby-0.2.17.tgz",
+@@ -1684,6 +1978,15 @@
+         "url": "https://github.com/sponsors/SuperchupuDev"
+       }
+     },
++    "node_modules/undici": {
++      "version": "6.29.2",
++      "resolved": "https://registry.npmjs.org/undici/-/undici-6.29.2.tgz",
++      "integrity": "sha512-C+UmjyhIX6k9Mtr3VtxoPU6FmxV44MSEX/y/TSJG67OkAAYdrCUyBf9V9WGGejinKm/x3vj9CYCTmF5NV0cq2w==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=18.17"
++      }
++    },
+     "node_modules/update-browserslist-db": {
+       "version": "1.4.0",
+       "resolved": "https://registry.npmjs.org/update-browserslist-db/-/update-browserslist-db-1.4.0.tgz",
+@@ -1790,12 +2093,61 @@
+         }
+       }
+     },
++    "node_modules/which": {
++      "version": "2.0.2",
++      "resolved": "https://registry.npmjs.org/which/-/which-2.0.2.tgz",
++      "integrity": "sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==",
++      "license": "ISC",
++      "dependencies": {
++        "isexe": "^2.0.0"
++      },
++      "bin": {
++        "node-which": "bin/node-which"
++      },
++      "engines": {
++        "node": ">= 8"
++      }
++    },
++    "node_modules/xdg-app-paths": {
++      "version": "5.5.1",
++      "resolved": "https://registry.npmjs.org/xdg-app-paths/-/xdg-app-paths-5.5.1.tgz",
++      "integrity": "sha512-hI3flOB4PLZIy5prbtTpirobtPE2ZtZ52szO+2mM9Efp6ErM398La+C1lIpNWDfNoQk+6Lsi6nMcCwVB7pxeMQ==",
++      "license": "MIT",
++      "dependencies": {
++        "os-paths": "^4.0.1",
++        "xdg-portable": "^7.2.0"
++      },
++      "engines": {
++        "node": ">= 6.0"
++      }
++    },
++    "node_modules/xdg-portable": {
++      "version": "7.3.0",
++      "resolved": "https://registry.npmjs.org/xdg-portable/-/xdg-portable-7.3.0.tgz",
++      "integrity": "sha512-sqMMuL1rc0FmMBOzCpd0yuy9trqF2yTTVe+E9ogwCSWQCdDEtQUwrZPT6AxqtsFGRNxycgncbP/xmOOSPw5ZUw==",
++      "license": "MIT",
++      "dependencies": {
++        "os-paths": "^4.0.1"
++      },
++      "engines": {
++        "node": ">= 6.0"
++      }
++    },
+     "node_modules/yallist": {
+       "version": "3.1.1",
+       "resolved": "https://registry.npmjs.org/yallist/-/yallist-3.1.1.tgz",
+       "integrity": "sha512-a4UGQaWPH59mOXUYnAG2ewncQS4i4F43Tv3JoAM+s2VDAmS9NsK8GpDMLrCHPksFT7h3K6TOoUNn2pb7RoXx4g==",
+       "dev": true,
+       "license": "ISC"
++    },
++    "node_modules/zod": {
++      "version": "4.1.11",
++      "resolved": "https://registry.npmjs.org/zod/-/zod-4.1.11.tgz",
++      "integrity": "sha512-WPsqwxITS2tzx1bzhIKsEs19ABD5vmCVa4xBo2tq/SrV4RNZtfws1EnCWQXM6yh8bD08a1idvkB5MZSBiZsjwg==",
++      "license": "MIT",
++      "funding": {
++        "url": "https://github.com/sponsors/colinhacks"
++      }
+     }
+   }
+ }
+diff --git a/client/package.json b/client/package.json
+index 19603c2..981deb2 100644
+--- a/client/package.json
++++ b/client/package.json
+@@ -9,6 +9,7 @@
+     "preview": "vite preview"
+   },
+   "dependencies": {
++    "@vercel/blob": "^2.9.0",
+     "react": "^19.1.0",
+     "react-dom": "^19.1.0",
+     "three": "^0.180.0"
+diff --git a/client/src/App.jsx b/client/src/App.jsx
+index b27e85a..0f869d4 100644
+--- a/client/src/App.jsx
++++ b/client/src/App.jsx
+@@ -23,6 +23,7 @@ export default function App() {
+   const [pendingPoint, setPendingPoint] = useState(null);
+ 
+   const [apiOnline, setApiOnline] = useState(false);
++  const [storage, setStorage] = useState('disk');
+   const [views, setViews] = useState([]);
+   const [activeViewId, setActiveViewId] = useState(null);
+   const [saving, setSaving] = useState(false);
+@@ -157,6 +158,7 @@ export default function App() {
+         if (!alive) return;
+         const ok = h.db === 'connected';
+         setApiOnline(ok);
++        setStorage(h.storage || 'disk');
+         if (!ok) return;
+         await refreshViews();
+ 
+@@ -210,7 +212,10 @@ export default function App() {
+ 
+     setUploadProgress(0);
+     try {
+-      const uploaded = await api.uploadModel(file, setUploadProgress);
++      const uploaded =
++        storage === 'blob'
++          ? await api.uploadModelToBlob(file, setUploadProgress)
++          : await api.uploadModel(file, setUploadProgress);
+       // keep displaying the blob (no reload), but remember the server copy for saving
+       setModel((m) => (m.url === localUrl ? { ...m, id: uploaded.id, remoteUrl: uploaded.url, source: 'upload' } : m));
+       notify('Model uploaded');
+diff --git a/client/src/api/client.js b/client/src/api/client.js
+index 5fa11b1..7b62d93 100644
+--- a/client/src/api/client.js
++++ b/client/src/api/client.js
+@@ -1,3 +1,5 @@
++import { upload } from '@vercel/blob/client';
++
+ export const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/$/, '');
+ 
+ async function request(path, options = {}) {
+@@ -25,6 +27,21 @@ export const api = {
+   saveSettings: (payload) => request('/api/settings', { method: 'POST', body: JSON.stringify(payload) }),
+   deleteSettings: (id) => request(`/api/settings/${id}`, { method: 'DELETE' }),
+ 
++  // Used when the API runs on Vercel: the file goes from the browser straight
++  // to Vercel Blob (no 4.5 MB function limit), then the API checks and records it.
++  async uploadModelToBlob(file, onProgress) {
++    const blob = await upload(`models/${file.name}`, file, {
++      access: 'public',
++      handleUploadUrl: `${API_URL}/api/models/blob-token`,
++      multipart: file.size > 10 * 1024 * 1024,
++      onUploadProgress: ({ percentage }) => onProgress?.(percentage / 100),
++    });
++    return request('/api/models/register', {
++      method: 'POST',
++      body: JSON.stringify({ url: blob.url, originalName: file.name }),
++    });
++  },
++
+   // XHR instead of fetch because fetch still can't report upload progress
+   uploadModel(file, onProgress) {
+     return new Promise((resolve, reject) => {
+diff --git a/server/.env.example b/server/.env.example
+index 9d2c089..49949ae 100644
+--- a/server/.env.example
++++ b/server/.env.example
+@@ -9,3 +9,7 @@ CLIENT_ORIGIN=http://localhost:5173
+ PUBLIC_BASE_URL=
+ 
+ MAX_UPLOAD_MB=50
++
++# Only on Vercel: created automatically when you connect a Blob store.
++# When set, uploads go to Vercel Blob instead of the local uploads folder.
++# BLOB_READ_WRITE_TOKEN=
+diff --git a/server/api/index.js b/server/api/index.js
+new file mode 100644
+index 0000000..f3cc453
+--- /dev/null
++++ b/server/api/index.js
+@@ -0,0 +1,16 @@
++// Vercel entry point. Locally the server starts from src/index.js instead.
++import { createApp } from '../src/app.js';
++import { connectDB } from '../src/config/db.js';
++import env from '../src/config/env.js';
++
++const app = createApp();
++
++export default async function handler(req, res) {
++  try {
++    await connectDB(env.mongoUri);
++  } catch (err) {
++    // requireDb will answer 503, /api/health still responds
++    console.error(`MongoDB connection failed: ${err.message}`);
++  }
++  return app(req, res);
++}
+diff --git a/server/package-lock.json b/server/package-lock.json
+index 2bab8d4..e2e3666 100644
+--- a/server/package-lock.json
++++ b/server/package-lock.json
+@@ -8,6 +8,7 @@
+       "name": "product-viewer-server",
+       "version": "1.0.0",
+       "dependencies": {
++        "@vercel/blob": "^2.9.0",
+         "cors": "^2.8.6",
+         "dotenv": "^16.6.1",
+         "express": "^5.1.0",
+@@ -71,6 +72,68 @@
+         "@types/webidl-conversions": "*"
+       }
+     },
++    "node_modules/@vercel/blob": {
++      "version": "2.9.0",
++      "resolved": "https://registry.npmjs.org/@vercel/blob/-/blob-2.9.0.tgz",
++      "integrity": "sha512-o+1CMRlT8/RvGo1aGkFv40F7v3MLdSOaVaIccepBXWrXgonKId3hHKSKGQ+iBDPoSe03crmHfhpHtTs0CCXiig==",
++      "license": "Apache-2.0",
++      "dependencies": {
++        "@vercel/oidc": "^3.6.1",
++        "async-retry": "^1.3.3",
++        "is-buffer": "^2.0.5",
++        "is-node-process": "^1.2.0",
++        "throttleit": "^2.1.0",
++        "undici": "^6.23.0"
++      },
++      "engines": {
++        "node": ">=20.0.0"
++      }
++    },
++    "node_modules/@vercel/cli-config": {
++      "version": "0.3.1",
++      "resolved": "https://registry.npmjs.org/@vercel/cli-config/-/cli-config-0.3.1.tgz",
++      "integrity": "sha512-sISbygqlFXYb8qfPu/+2Cf/A8IjrlAuZePdag3EDQr2PRA455s7UZtl9Ro674CWsB/saBRmz3jEkw0YsQs8OoQ==",
++      "license": "Apache-2.0",
++      "dependencies": {
++        "xdg-app-paths": "5",
++        "zod": "4.1.11"
++      }
++    },
++    "node_modules/@vercel/cli-config/node_modules/zod": {
++      "version": "4.1.11",
++      "resolved": "https://registry.npmjs.org/zod/-/zod-4.1.11.tgz",
++      "integrity": "sha512-WPsqwxITS2tzx1bzhIKsEs19ABD5vmCVa4xBo2tq/SrV4RNZtfws1EnCWQXM6yh8bD08a1idvkB5MZSBiZsjwg==",
++      "license": "MIT",
++      "funding": {
++        "url": "https://github.com/sponsors/colinhacks"
++      }
++    },
++    "node_modules/@vercel/cli-exec": {
++      "version": "1.0.1",
++      "resolved": "https://registry.npmjs.org/@vercel/cli-exec/-/cli-exec-1.0.1.tgz",
++      "integrity": "sha512-g9XerViJ/paZujufXYcu5XYI2vU2rtB4sgdpjUHde5RnOkdmpu0ngH46LCFGHoPXO/C+qDPSczIHIRN+8Q2YKQ==",
++      "license": "Apache-2.0",
++      "dependencies": {
++        "execa": "5.1.1"
++      },
++      "engines": {
++        "node": ">= 18"
++      }
++    },
++    "node_modules/@vercel/oidc": {
++      "version": "3.8.10",
++      "resolved": "https://registry.npmjs.org/@vercel/oidc/-/oidc-3.8.10.tgz",
++      "integrity": "sha512-sPw1kIfQEA6/2dB+zlAJHnhhNBRJ8t/t4HfFvKO+g0EPBA7NbCKyGovuhgAV6Mnl865ka7HqCEguIy596czdAw==",
++      "license": "Apache-2.0",
++      "dependencies": {
++        "@vercel/cli-config": "0.3.1",
++        "@vercel/cli-exec": "1.0.1",
++        "jose": "^5.9.6"
++      },
++      "engines": {
++        "node": ">= 20"
++      }
++    },
+     "node_modules/accepts": {
+       "version": "2.0.0",
+       "resolved": "https://registry.npmjs.org/accepts/-/accepts-2.0.0.tgz",
+@@ -97,6 +160,15 @@
+       "dev": true,
+       "license": "MIT"
+     },
++    "node_modules/async-retry": {
++      "version": "1.3.3",
++      "resolved": "https://registry.npmjs.org/async-retry/-/async-retry-1.3.3.tgz",
++      "integrity": "sha512-wfr/jstw9xNi/0teMHrRW7dsz3Lt5ARhYNZ2ewpadnhaIp5mbALhOAP+EAdsC7t4Z6wqsDVv9+W6gm1Dk9mEyw==",
++      "license": "MIT",
++      "dependencies": {
++        "retry": "0.13.1"
++      }
++    },
+     "node_modules/asynckit": {
+       "version": "0.4.0",
+       "resolved": "https://registry.npmjs.org/asynckit/-/asynckit-0.4.0.tgz",
+@@ -289,6 +361,20 @@
+         "url": "https://opencollective.com/express"
+       }
+     },
++    "node_modules/cross-spawn": {
++      "version": "7.1.2",
++      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz",
++      "integrity": "sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==",
++      "license": "MIT",
++      "dependencies": {
++        "path-key": "^3.1.0",
++        "shebang-command": "^2.0.0",
++        "which": "^2.0.1"
++      },
++      "engines": {
++        "node": ">= 8"
++      }
++    },
+     "node_modules/debug": {
+       "version": "4.4.3",
+       "resolved": "https://registry.npmjs.org/debug/-/debug-4.4.3.tgz",
+@@ -442,6 +528,29 @@
+         "node": ">= 0.6"
+       }
+     },
++    "node_modules/execa": {
++      "version": "5.1.1",
++      "resolved": "https://registry.npmjs.org/execa/-/execa-5.1.1.tgz",
++      "integrity": "sha512-8uSpZZocAZRBAPIEINJj3Lo9HyGitllczc27Eh5YYojjMFMn8yHMDMaUHE2Jqfq05D/wucwI4JGURyXt1vchyg==",
++      "license": "MIT",
++      "dependencies": {
++        "cross-spawn": "^7.0.3",
++        "get-stream": "^6.0.0",
++        "human-signals": "^2.1.0",
++        "is-stream": "^2.0.0",
++        "merge-stream": "^2.0.0",
++        "npm-run-path": "^4.0.1",
++        "onetime": "^5.1.2",
++        "signal-exit": "^3.0.3",
++        "strip-final-newline": "^2.0.0"
++      },
++      "engines": {
++        "node": ">=10"
++      },
++      "funding": {
++        "url": "https://github.com/sindresorhus/execa?sponsor=1"
++      }
++    },
+     "node_modules/express": {
+       "version": "5.3.0",
+       "resolved": "https://registry.npmjs.org/express/-/express-5.3.0.tgz",
+@@ -635,6 +744,18 @@
+         "node": ">= 0.4"
+       }
+     },
++    "node_modules/get-stream": {
++      "version": "6.0.1",
++      "resolved": "https://registry.npmjs.org/get-stream/-/get-stream-6.0.1.tgz",
++      "integrity": "sha512-ts6Wi+2j3jQjqi70w5AlN8DFnkSwC+MqmxEzdEALB2qXZYV3X/b1CTfgPLGJNMeAWxdPfU8FO1ms3NUfaHCPYg==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=10"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/sindresorhus"
++      }
++    },
+     "node_modules/gopd": {
+       "version": "1.2.0",
+       "resolved": "https://registry.npmjs.org/gopd/-/gopd-1.2.0.tgz",
+@@ -719,6 +840,15 @@
+         "url": "https://opencollective.com/express"
+       }
+     },
++    "node_modules/human-signals": {
++      "version": "2.1.0",
++      "resolved": "https://registry.npmjs.org/human-signals/-/human-signals-2.1.0.tgz",
++      "integrity": "sha512-B4FFZ6q/T2jhhksgkbEW3HBvWIfDW85snkQgawt07S7J5QXTk6BkNV+0yAeZrM5QpMAdYlocGoljn0sJ/WQkFw==",
++      "license": "Apache-2.0",
++      "engines": {
++        "node": ">=10.17.0"
++      }
++    },
+     "node_modules/iconv-lite": {
+       "version": "0.7.3",
+       "resolved": "https://registry.npmjs.org/iconv-lite/-/iconv-lite-0.7.3.tgz",
+@@ -750,12 +880,68 @@
+         "node": ">= 0.10"
+       }
+     },
++    "node_modules/is-buffer": {
++      "version": "2.0.5",
++      "resolved": "https://registry.npmjs.org/is-buffer/-/is-buffer-2.0.5.tgz",
++      "integrity": "sha512-i2R6zNFDwgEHJyQUtJEk0XFi1i0dPFn/oqjK3/vPCcDeJvW5NQ83V8QbicfF1SupOaB0h8ntgBC2YiE7dfyctQ==",
++      "funding": [
++        {
++          "type": "github",
++          "url": "https://github.com/sponsors/feross"
++        },
++        {
++          "type": "patreon",
++          "url": "https://www.patreon.com/feross"
++        },
++        {
++          "type": "consulting",
++          "url": "https://feross.org/support"
++        }
++      ],
++      "license": "MIT",
++      "engines": {
++        "node": ">=4"
++      }
++    },
++    "node_modules/is-node-process": {
++      "version": "1.2.0",
++      "resolved": "https://registry.npmjs.org/is-node-process/-/is-node-process-1.2.0.tgz",
++      "integrity": "sha512-Vg4o6/fqPxIjtxgUH5QLJhwZ7gW5diGCVlXpuUfELC62CuxM1iHcRe51f2W1FDy04Ai4KJkagKjx3XaqyfRKXw==",
++      "license": "MIT"
++    },
+     "node_modules/is-promise": {
+       "version": "4.0.0",
+       "resolved": "https://registry.npmjs.org/is-promise/-/is-promise-4.0.0.tgz",
+       "integrity": "sha512-hvpoI6korhJMnej285dSg6nu1+e6uxs7zG3BYAm5byqDsgJNWwxzM6z6iZiAgQR4TJ30JmBTOwqZUw3WlyH3AQ==",
+       "license": "MIT"
+     },
++    "node_modules/is-stream": {
++      "version": "2.0.1",
++      "resolved": "https://registry.npmjs.org/is-stream/-/is-stream-2.0.1.tgz",
++      "integrity": "sha512-hFoiJiTl63nn+kstHGBtewWSKnQLpyb155KHheA1l39uvtO9nWIop1p3udqPcUd/xbF1VLMO4n7OI6p7RbngDg==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=8"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/sindresorhus"
++      }
++    },
++    "node_modules/isexe": {
++      "version": "2.0.0",
++      "resolved": "https://registry.npmjs.org/isexe/-/isexe-2.0.0.tgz",
++      "integrity": "sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==",
++      "license": "ISC"
++    },
++    "node_modules/jose": {
++      "version": "5.10.0",
++      "resolved": "https://registry.npmjs.org/jose/-/jose-5.10.0.tgz",
++      "integrity": "sha512-s+3Al/p9g32Iq+oqXxkW//7jk2Vig6FF1CFqzVXoTUXt2qz89YWbL+OwS17NFYEvxC35n0FKeGO2LGYSxeM2Gg==",
++      "license": "MIT",
++      "funding": {
++        "url": "https://github.com/sponsors/panva"
++      }
++    },
+     "node_modules/kareem": {
+       "version": "2.6.3",
+       "resolved": "https://registry.npmjs.org/kareem/-/kareem-2.6.3.tgz",
+@@ -805,6 +991,12 @@
+         "url": "https://github.com/sponsors/sindresorhus"
+       }
+     },
++    "node_modules/merge-stream": {
++      "version": "2.0.0",
++      "resolved": "https://registry.npmjs.org/merge-stream/-/merge-stream-2.0.0.tgz",
++      "integrity": "sha512-abv/qOcuPfk3URPfDzmZU1LKmuw8kT+0nIHvKrKgFrwifol/doWcdA4ZqsWQ8ENrFKkd67Mfpo/LovbIUsbt3w==",
++      "license": "MIT"
++    },
+     "node_modules/methods": {
+       "version": "1.1.2",
+       "resolved": "https://registry.npmjs.org/methods/-/methods-1.1.2.tgz",
+@@ -853,6 +1045,15 @@
+         "url": "https://opencollective.com/express"
+       }
+     },
++    "node_modules/mimic-fn": {
++      "version": "2.1.0",
++      "resolved": "https://registry.npmjs.org/mimic-fn/-/mimic-fn-2.1.0.tgz",
++      "integrity": "sha512-OqbOk5oEQeAZ8WXWydlu9HJjz9WVdEIvamMCcXmuqUYjTknH/sqsWvhQ3vgwKFRR1HpjvNBKQ37nbJgYzGqGcg==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=6"
++      }
++    },
+     "node_modules/mongodb": {
+       "version": "6.20.0",
+       "resolved": "https://registry.npmjs.org/mongodb/-/mongodb-6.20.0.tgz",
+@@ -1070,6 +1271,18 @@
+         "url": "https://opencollective.com/express"
+       }
+     },
++    "node_modules/npm-run-path": {
++      "version": "4.0.1",
++      "resolved": "https://registry.npmjs.org/npm-run-path/-/npm-run-path-4.0.1.tgz",
++      "integrity": "sha512-S48WzZW777zhNIrn7gxOlISNAqi9ZC/uQFnRdbeIHhZhCA6UqpkOT8T1G7BvfdgP4Er8gF4sUbaS0i7QvIfCWw==",
++      "license": "MIT",
++      "dependencies": {
++        "path-key": "^3.0.0"
++      },
++      "engines": {
++        "node": ">=8"
++      }
++    },
+     "node_modules/object-assign": {
+       "version": "4.1.1",
+       "resolved": "https://registry.npmjs.org/object-assign/-/object-assign-4.1.1.tgz",
+@@ -1125,6 +1338,30 @@
+         "wrappy": "1"
+       }
+     },
++    "node_modules/onetime": {
++      "version": "5.1.2",
++      "resolved": "https://registry.npmjs.org/onetime/-/onetime-5.1.2.tgz",
++      "integrity": "sha512-kbpaSSGJTWdAY5KPVeMOKXSrPtr8C8C7wodJbcsd51jRnmD+GZu8Y0VoU6Dm5Z4vWr0Ig/1NKuWRKf7j5aaYSg==",
++      "license": "MIT",
++      "dependencies": {
++        "mimic-fn": "^2.1.0"
++      },
++      "engines": {
++        "node": ">=6"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/sindresorhus"
++      }
++    },
++    "node_modules/os-paths": {
++      "version": "4.4.0",
++      "resolved": "https://registry.npmjs.org/os-paths/-/os-paths-4.4.0.tgz",
++      "integrity": "sha512-wrAwOeXp1RRMFfQY8Sy7VaGVmPocaLwSFOYCGKSyo8qmJ+/yaafCl5BCA1IQZWqFSRBrKDYFeR9d/VyQzfH/jg==",
++      "license": "MIT",
++      "engines": {
++        "node": ">= 6.0"
++      }
++    },
+     "node_modules/parseurl": {
+       "version": "1.3.3",
+       "resolved": "https://registry.npmjs.org/parseurl/-/parseurl-1.3.3.tgz",
+@@ -1134,6 +1371,15 @@
+         "node": ">= 0.8"
+       }
+     },
++    "node_modules/path-key": {
++      "version": "3.1.1",
++      "resolved": "https://registry.npmjs.org/path-key/-/path-key-3.1.1.tgz",
++      "integrity": "sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=8"
++      }
++    },
+     "node_modules/path-to-regexp": {
+       "version": "8.4.2",
+       "resolved": "https://registry.npmjs.org/path-to-regexp/-/path-to-regexp-8.4.2.tgz",
+@@ -1214,6 +1460,15 @@
+         "node": ">= 0.10"
+       }
+     },
++    "node_modules/retry": {
++      "version": "0.13.1",
++      "resolved": "https://registry.npmjs.org/retry/-/retry-0.13.1.tgz",
++      "integrity": "sha512-XQBQ3I8W1Cge0Seh+6gjj03LbmRFWuoszgK9ooCpwYIrhhoO80pfq4cUkU5DkknwfOfFteRwlZ56PYOGYyFWdg==",
++      "license": "MIT",
++      "engines": {
++        "node": ">= 4"
++      }
++    },
+     "node_modules/router": {
+       "version": "2.3.0",
+       "resolved": "https://registry.npmjs.org/router/-/router-2.3.0.tgz",
+@@ -1297,6 +1552,27 @@
+       "integrity": "sha512-E5LDX7Wrp85Kil5bhZv46j8jOeboKq5JMmYM3gVGdGH8xFpPWXUMsNrlODCrkoxMEeNi/XZIwuRvY4XNwYMJpw==",
+       "license": "ISC"
+     },
++    "node_modules/shebang-command": {
++      "version": "2.0.0",
++      "resolved": "https://registry.npmjs.org/shebang-command/-/shebang-command-2.0.0.tgz",
++      "integrity": "sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA==",
++      "license": "MIT",
++      "dependencies": {
++        "shebang-regex": "^3.0.0"
++      },
++      "engines": {
++        "node": ">=8"
++      }
++    },
++    "node_modules/shebang-regex": {
++      "version": "3.0.0",
++      "resolved": "https://registry.npmjs.org/shebang-regex/-/shebang-regex-3.0.0.tgz",
++      "integrity": "sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=8"
++      }
++    },
+     "node_modules/side-channel": {
+       "version": "1.1.1",
+       "resolved": "https://registry.npmjs.org/side-channel/-/side-channel-1.1.1.tgz",
+@@ -1375,6 +1651,12 @@
+       "integrity": "sha512-Rtlj66/b0ICeFzYTuNvX/EF1igRbbnGSvEyT79McoZa/DeGhMyC5pWKOEsZKnpkqtSeovd5FL/bjHWC3CIIvCQ==",
+       "license": "MIT"
+     },
++    "node_modules/signal-exit": {
++      "version": "3.0.7",
++      "resolved": "https://registry.npmjs.org/signal-exit/-/signal-exit-3.0.7.tgz",
++      "integrity": "sha512-wnD2ZE+l+SPC/uoS0vXeE9L1+0wuaMqKlfz9AMUo38JsyLSBWSFcHR1Rri62LZc12vLr1gb3jl7iwQhgwpAbGQ==",
++      "license": "ISC"
++    },
+     "node_modules/sparse-bitfield": {
+       "version": "3.0.3",
+       "resolved": "https://registry.npmjs.org/sparse-bitfield/-/sparse-bitfield-3.0.3.tgz",
+@@ -1401,6 +1683,15 @@
+         "node": ">=10.0.0"
+       }
+     },
++    "node_modules/strip-final-newline": {
++      "version": "2.0.0",
++      "resolved": "https://registry.npmjs.org/strip-final-newline/-/strip-final-newline-2.0.0.tgz",
++      "integrity": "sha512-BrpvfNAE3dcvq7ll3xVumzjKjZQ5tI1sEUIKr3Uoks0XUl45St3FlatVqef9prk4jRDzhW6WZg+3bk93y6pLjA==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=6"
++      }
++    },
+     "node_modules/superagent": {
+       "version": "10.4.2",
+       "resolved": "https://registry.npmjs.org/superagent/-/superagent-10.4.2.tgz",
+@@ -1437,6 +1728,18 @@
+         "node": ">=14.18.0"
+       }
+     },
++    "node_modules/throttleit": {
++      "version": "2.1.0",
++      "resolved": "https://registry.npmjs.org/throttleit/-/throttleit-2.1.0.tgz",
++      "integrity": "sha512-nt6AMGKW1p/70DF/hGBdJB57B8Tspmbp5gfJ8ilhLnt7kkr2ye7hzD6NVG8GGErk2HWF34igrL2CXmNIkzKqKw==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=18"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/sindresorhus"
++      }
++    },
+     "node_modules/toidentifier": {
+       "version": "1.0.1",
+       "resolved": "https://registry.npmjs.org/toidentifier/-/toidentifier-1.0.1.tgz",
+@@ -1476,6 +1779,15 @@
+         "url": "https://opencollective.com/express"
+       }
+     },
++    "node_modules/undici": {
++      "version": "6.29.2",
++      "resolved": "https://registry.npmjs.org/undici/-/undici-6.29.2.tgz",
++      "integrity": "sha512-C+UmjyhIX6k9Mtr3VtxoPU6FmxV44MSEX/y/TSJG67OkAAYdrCUyBf9V9WGGejinKm/x3vj9CYCTmF5NV0cq2w==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=18.17"
++      }
++    },
+     "node_modules/unpipe": {
+       "version": "1.0.0",
+       "resolved": "https://registry.npmjs.org/unpipe/-/unpipe-1.0.0.tgz",
+@@ -1516,12 +1828,52 @@
+         "node": ">=18"
+       }
+     },
++    "node_modules/which": {
++      "version": "2.0.2",
++      "resolved": "https://registry.npmjs.org/which/-/which-2.0.2.tgz",
++      "integrity": "sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==",
++      "license": "ISC",
++      "dependencies": {
++        "isexe": "^2.0.0"
++      },
++      "bin": {
++        "node-which": "bin/node-which"
++      },
++      "engines": {
++        "node": ">= 8"
++      }
++    },
+     "node_modules/wrappy": {
+       "version": "1.0.2",
+       "resolved": "https://registry.npmjs.org/wrappy/-/wrappy-1.0.2.tgz",
+       "integrity": "sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==",
+       "license": "ISC"
+     },
++    "node_modules/xdg-app-paths": {
++      "version": "5.5.1",
++      "resolved": "https://registry.npmjs.org/xdg-app-paths/-/xdg-app-paths-5.5.1.tgz",
++      "integrity": "sha512-hI3flOB4PLZIy5prbtTpirobtPE2ZtZ52szO+2mM9Efp6ErM398La+C1lIpNWDfNoQk+6Lsi6nMcCwVB7pxeMQ==",
++      "license": "MIT",
++      "dependencies": {
++        "os-paths": "^4.0.1",
++        "xdg-portable": "^7.2.0"
++      },
++      "engines": {
++        "node": ">= 6.0"
++      }
++    },
++    "node_modules/xdg-portable": {
++      "version": "7.3.0",
++      "resolved": "https://registry.npmjs.org/xdg-portable/-/xdg-portable-7.3.0.tgz",
++      "integrity": "sha512-sqMMuL1rc0FmMBOzCpd0yuy9trqF2yTTVe+E9ogwCSWQCdDEtQUwrZPT6AxqtsFGRNxycgncbP/xmOOSPw5ZUw==",
++      "license": "MIT",
++      "dependencies": {
++        "os-paths": "^4.0.1"
++      },
++      "engines": {
++        "node": ">= 6.0"
++      }
++    },
+     "node_modules/zod": {
+       "version": "3.25.76",
+       "resolved": "https://registry.npmjs.org/zod/-/zod-3.25.76.tgz",
+diff --git a/server/package.json b/server/package.json
+index 64a553f..4843ca5 100644
+--- a/server/package.json
++++ b/server/package.json
+@@ -14,6 +14,7 @@
+     "node": ">=20"
+   },
+   "dependencies": {
++    "@vercel/blob": "^2.9.0",
+     "cors": "^2.8.6",
+     "dotenv": "^16.6.1",
+     "express": "^5.1.0",
+diff --git a/server/src/app.js b/server/src/app.js
+index f26fa9c..83b295b 100644
+--- a/server/src/app.js
++++ b/server/src/app.js
+@@ -49,7 +49,7 @@ export function createApp() {
+   );
+ 
+   app.get('/api/health', (_req, res) => {
+-    res.json({ status: 'ok', db: dbState(), uptime: Math.round(process.uptime()) });
++    res.json({ status: 'ok', db: dbState(), storage: env.storage, uptime: Math.round(process.uptime()) });
+   });
+ 
+   app.use('/api/models', modelRoutes);
+diff --git a/server/src/config/db.js b/server/src/config/db.js
+index df3b5ed..9274ece 100644
+--- a/server/src/config/db.js
++++ b/server/src/config/db.js
+@@ -1,13 +1,27 @@
+ import mongoose from 'mongoose';
+ 
++let connecting = null;
++
++// Safe to call on every request: serverless functions reuse the same
++// connection while the instance is warm instead of opening a new one.
+ export async function connectDB(uri) {
+   if (!uri) {
+     throw new Error('MONGO_URI is missing. Copy .env.example to .env and set it.');
+   }
+-  mongoose.set('strictQuery', true);
+-  await mongoose.connect(uri, { serverSelectionTimeoutMS: 10000 });
+-  const { host, name } = mongoose.connection;
+-  console.log(`MongoDB connected: ${host}/${name}`);
++  if (mongoose.connection.readyState === 1) return;
++  if (!connecting) {
++    mongoose.set('strictQuery', true);
++    connecting = mongoose
++      .connect(uri, { serverSelectionTimeoutMS: 10000 })
++      .then(() => {
++        const { host, name } = mongoose.connection;
++        console.log(`MongoDB connected: ${host}/${name}`);
++      })
++      .finally(() => {
++        connecting = null;
++      });
++  }
++  await connecting;
+ }
+ 
+ export function dbState() {
+diff --git a/server/src/config/env.js b/server/src/config/env.js
+index 6fbc245..b4c4d19 100644
+--- a/server/src/config/env.js
++++ b/server/src/config/env.js
+@@ -15,6 +15,9 @@ const env = {
+   maxUploadBytes: (Number(process.env.MAX_UPLOAD_MB) || 50) * 1024 * 1024,
+   uploadDir: process.env.UPLOAD_DIR || path.join(root, 'uploads'),
+   isProd: process.env.NODE_ENV === 'production',
++  // On Vercel the filesystem is read-only, so files go to Vercel Blob instead.
++  // Having the token set is what switches the mode.
++  storage: process.env.BLOB_READ_WRITE_TOKEN ? 'blob' : 'disk',
+ };
+ 
+ export default env;
+diff --git a/server/src/controllers/models.controller.js b/server/src/controllers/models.controller.js
+index a6a132f..714ca4f 100644
+--- a/server/src/controllers/models.controller.js
++++ b/server/src/controllers/models.controller.js
+@@ -1,17 +1,39 @@
++import crypto from 'node:crypto';
+ import fs from 'node:fs/promises';
++import { put, del } from '@vercel/blob';
++import { handleUpload } from '@vercel/blob/client';
+ import Model3D from '../models/Model3D.js';
+ import env from '../config/env.js';
+ import { badRequest, notFound } from '../utils/httpError.js';
+-import { extOf, sniffModelFile } from '../utils/modelFile.js';
++import { CONTENT_TYPES, extOf, isAllowedName, sniffModelBuffer, sniffModelFile } from '../utils/modelFile.js';
+ 
+ function baseUrl(req) {
+   return env.publicBaseUrl || `${req.protocol}://${req.get('host')}`;
+ }
+ 
++// POST /api/models  (multipart, field "model")
+ export async function uploadModel(req, res) {
+   if (!req.file) throw badRequest('No file received. Send it as multipart/form-data in a field called "model"');
+ 
+   const ext = extOf(req.file.originalname);
++  const record = {
++    originalName: req.file.originalname,
++    format: ext.slice(1),
++    size: req.file.size,
++  };
++
++  if (env.storage === 'blob') {
++    const check = sniffModelBuffer(req.file.buffer, ext);
++    if (!check.ok) throw badRequest(check.reason);
++
++    const blob = await put(`models/${crypto.randomUUID()}${ext}`, req.file.buffer, {
++      access: 'public',
++      contentType: CONTENT_TYPES[ext],
++    });
++    const doc = await Model3D.create({ ...record, fileName: blob.pathname, storage: 'blob', url: blob.url });
++    return res.status(201).json({ data: doc.toDTO(baseUrl(req)) });
++  }
++
+   const check = await sniffModelFile(req.file.path, ext);
+   if (!check.ok) {
+     await fs.rm(req.file.path, { force: true });
+@@ -20,12 +42,7 @@ export async function uploadModel(req, res) {
+ 
+   let doc;
+   try {
+-    doc = await Model3D.create({
+-      originalName: req.file.originalname,
+-      fileName: req.file.filename,
+-      format: ext.slice(1),
+-      size: req.file.size,
+-    });
++    doc = await Model3D.create({ ...record, fileName: req.file.filename, storage: 'disk' });
+   } catch (err) {
+     // don't leave orphan files behind if the insert fails
+     await fs.rm(req.file.path, { force: true });
+@@ -35,6 +52,63 @@ export async function uploadModel(req, res) {
+   res.status(201).json({ data: doc.toDTO(baseUrl(req)) });
+ }
+ 
++/*
++ * Large files on Vercel: the browser uploads straight to Vercel Blob
++ * (no 4.5 MB function limit) in two steps:
++ *   1. POST /api/models/blob-token   -> short-lived upload token
++ *   2. POST /api/models/register     -> server checks the file and saves the record
++ */
++export async function blobToken(req, res) {
++  const result = await handleUpload({
++    body: req.body,
++    request: req,
++    onBeforeGenerateToken: async (pathname) => {
++      if (!isAllowedName(pathname)) throw badRequest('Only .glb and .gltf files are allowed');
++      return {
++        maximumSizeInBytes: env.maxUploadBytes,
++        addRandomSuffix: true,
++      };
++    },
++  });
++  res.json(result);
++}
++
++export async function registerBlobModel(req, res) {
++  const { url, originalName } = req.body;
++  const parsed = new URL(url);
++  const ext = extOf(parsed.pathname);
++
++  // only accept files that really sit in our Blob store
++  if (!parsed.hostname.endsWith('.public.blob.vercel-storage.com')) {
++    throw badRequest('url must point to Vercel Blob storage');
++  }
++  if (!isAllowedName(parsed.pathname)) throw badRequest('Only .glb and .gltf files are allowed');
++
++  const head = await fetch(url, ext === '.glb' ? { headers: { Range: 'bytes=0-11' } } : undefined);
++  if (!head.ok) throw badRequest('Uploaded file could not be read back from storage');
++  const buf = Buffer.from(await head.arrayBuffer());
++
++  const check = sniffModelBuffer(buf, ext);
++  if (!check.ok) {
++    await del(url).catch(() => {});
++    throw badRequest(check.reason);
++  }
++
++  // Range responses only report the slice length, so ask for the real size
++  const meta = await fetch(url, { method: 'HEAD' });
++  const size = Number(meta.headers.get('content-length')) || buf.length;
++
++  const doc = await Model3D.create({
++    originalName,
++    fileName: decodeURIComponent(parsed.pathname.slice(1)),
++    format: ext.slice(1),
++    size,
++    storage: 'blob',
++    url,
++  });
++  res.status(201).json({ data: doc.toDTO(baseUrl(req)) });
++}
++
+ export async function listModels(req, res) {
+   const docs = await Model3D.find().sort({ createdAt: -1 }).limit(50);
+   res.json({ data: docs.map((d) => d.toDTO(baseUrl(req))) });
+diff --git a/server/src/middleware/upload.js b/server/src/middleware/upload.js
+index c34990a..6453b89 100644
+--- a/server/src/middleware/upload.js
++++ b/server/src/middleware/upload.js
+@@ -5,14 +5,20 @@ import env from '../config/env.js';
+ import { badRequest } from '../utils/httpError.js';
+ import { extOf, isAllowedName } from '../utils/modelFile.js';
+ 
+-fs.mkdirSync(env.uploadDir, { recursive: true });
+-
+-const storage = multer.diskStorage({
+-  destination: env.uploadDir,
+-  filename(_req, file, cb) {
+-    cb(null, `${crypto.randomUUID()}${extOf(file.originalname)}`);
+-  },
+-});
++// Disk mode streams straight to /uploads. Blob mode keeps the file in memory
++// and the controller pushes it to Vercel Blob (Vercel caps bodies at 4.5 MB anyway).
++let storage;
++if (env.storage === 'disk') {
++  fs.mkdirSync(env.uploadDir, { recursive: true });
++  storage = multer.diskStorage({
++    destination: env.uploadDir,
++    filename(_req, file, cb) {
++      cb(null, `${crypto.randomUUID()}${extOf(file.originalname)}`);
++    },
++  });
++} else {
++  storage = multer.memoryStorage();
++}
+ 
+ const multerUpload = multer({
+   storage,
+diff --git a/server/src/models/Model3D.js b/server/src/models/Model3D.js
+index 556cfba..780d6ae 100644
+--- a/server/src/models/Model3D.js
++++ b/server/src/models/Model3D.js
+@@ -7,6 +7,9 @@ const model3DSchema = new mongoose.Schema(
+     fileName: { type: String, required: true, unique: true },
+     format: { type: String, enum: ['glb', 'gltf'], required: true },
+     size: { type: Number, required: true },
++    storage: { type: String, enum: ['disk', 'blob'], default: 'disk' },
++    // full URL for blob storage; disk files get their URL built per request
++    url: { type: String },
+   },
+   { timestamps: true }
+ );
+@@ -18,7 +21,7 @@ model3DSchema.methods.toDTO = function toDTO(baseUrl) {
+     fileName: this.fileName,
+     format: this.format,
+     size: this.size,
+-    url: `${baseUrl}/uploads/${this.fileName}`,
++    url: this.url || `${baseUrl}/uploads/${this.fileName}`,
+     createdAt: this.createdAt,
+   };
+ };
+diff --git a/server/src/routes/models.routes.js b/server/src/routes/models.routes.js
+index 0ae2d5f..69e0591 100644
+--- a/server/src/routes/models.routes.js
++++ b/server/src/routes/models.routes.js
+@@ -1,12 +1,32 @@
+ import { Router } from 'express';
+-import { getModel, listModels, uploadModel } from '../controllers/models.controller.js';
++import { z } from 'zod';
++import {
++  blobToken,
++  getModel,
++  listModels,
++  registerBlobModel,
++  uploadModel,
++} from '../controllers/models.controller.js';
+ import { uploadModel as handleUpload } from '../middleware/upload.js';
+ import { requireDb } from '../middleware/requireDb.js';
++import { validate } from '../middleware/validate.js';
++import env from '../config/env.js';
++import { HttpError } from '../utils/httpError.js';
+ 
+ const router = Router();
+ 
++const requireBlob = (_req, _res, next) =>
++  next(env.storage === 'blob' ? undefined : new HttpError(404, 'Blob uploads are not enabled on this server'));
++
++const registerSchema = z.object({
++  url: z.string().url(),
++  originalName: z.string().trim().min(1).max(200),
++});
++
+ // check the db first so we never write a file we can't record
+ router.post('/', requireDb, handleUpload, uploadModel);
++router.post('/blob-token', requireBlob, blobToken);
++router.post('/register', requireBlob, validate(registerSchema), requireDb, registerBlobModel);
+ router.get('/', requireDb, listModels);
+ router.get('/:id', requireDb, getModel);
+ 
+diff --git a/server/src/utils/modelFile.js b/server/src/utils/modelFile.js
+index 2efa612..5c61c2b 100644
+--- a/server/src/utils/modelFile.js
++++ b/server/src/utils/modelFile.js
+@@ -8,50 +8,60 @@ export function extOf(fileName = '') {
+ }
+ 
+ // Browsers send all sorts of mime types for 3D files (often application/octet-stream
+-// or an empty string), so the extension is checked here and the real content is
+-// checked after the file hits the disk.
++// or an empty string), so the extension is checked first and the real content after.
+ export function isAllowedName(fileName) {
+   return ALLOWED_EXT.includes(extOf(fileName));
+ }
+ 
++export const CONTENT_TYPES = {
++  '.glb': 'model/gltf-binary',
++  '.gltf': 'model/gltf+json',
++};
++
+ /**
+  * Looks at the actual bytes so a renamed .jpg doesn't get stored as a model.
+- * GLB files start with the ASCII magic "glTF". A .gltf file is JSON with an
+- * asset.version field.
++ * GLB files start with the ASCII magic "glTF" + version 2. A .gltf file is JSON
++ * with an asset.version field. For GLB only the first 12 bytes are needed.
+  */
++export function sniffModelBuffer(buf, ext) {
++  if (ext === '.glb') {
++    if (buf.length < 12) return { ok: false, reason: 'File is not a valid GLB (too small)' };
++    const magic = buf.toString('ascii', 0, 4);
++    const version = buf.readUInt32LE(4);
++    if (magic !== 'glTF') return { ok: false, reason: 'File is not a valid GLB (bad header)' };
++    if (version !== 2) return { ok: false, reason: `GLB version ${version} is not supported, expected 2` };
++    return { ok: true };
++  }
++
++  let json;
++  try {
++    json = JSON.parse(buf.toString('utf8'));
++  } catch {
++    return { ok: false, reason: 'File is not valid glTF JSON' };
++  }
++  if (!json?.asset?.version) return { ok: false, reason: 'glTF file has no asset.version' };
++
++  // A .gltf that points at external .bin/.png files can't be rendered on its own.
++  const external = [...(json.buffers || []), ...(json.images || [])].filter(
++    (b) => b.uri && !b.uri.startsWith('data:')
++  );
++  if (external.length) {
++    return {
++      ok: false,
++      reason: 'This .gltf references external files (.bin/textures). Export it as a single .glb or with embedded data.',
++    };
++  }
++  return { ok: true };
++}
++
+ export async function sniffModelFile(filePath, ext) {
++  if (ext !== '.glb') return sniffModelBuffer(await fs.readFile(filePath), ext);
++
+   const handle = await fs.open(filePath, 'r');
+   try {
+-    if (ext === '.glb') {
+-      const buf = Buffer.alloc(12);
+-      await handle.read(buf, 0, 12, 0);
+-      const magic = buf.toString('ascii', 0, 4);
+-      const version = buf.readUInt32LE(4);
+-      if (magic !== 'glTF') return { ok: false, reason: 'File is not a valid GLB (bad header)' };
+-      if (version !== 2) return { ok: false, reason: `GLB version ${version} is not supported, expected 2` };
+-      return { ok: true };
+-    }
+-
+-    const text = await handle.readFile({ encoding: 'utf8' });
+-    let json;
+-    try {
+-      json = JSON.parse(text);
+-    } catch {
+-      return { ok: false, reason: 'File is not valid glTF JSON' };
+-    }
+-    if (!json?.asset?.version) return { ok: false, reason: 'glTF file has no asset.version' };
+-
+-    // A .gltf that points at external .bin/.png files can't be rendered on its own.
+-    const external = [...(json.buffers || []), ...(json.images || [])].filter(
+-      (b) => b.uri && !b.uri.startsWith('data:')
+-    );
+-    if (external.length) {
+-      return {
+-        ok: false,
+-        reason: 'This .gltf references external files (.bin/textures). Export it as a single .glb or with embedded data.',
+-      };
+-    }
+-    return { ok: true };
++    const buf = Buffer.alloc(12);
++    const { bytesRead } = await handle.read(buf, 0, 12, 0);
++    return sniffModelBuffer(buf.subarray(0, bytesRead), ext);
+   } finally {
+     await handle.close();
+   }
+diff --git a/server/test/api.test.js b/server/test/api.test.js
+index a74e06f..a8b2a2d 100644
+--- a/server/test/api.test.js
++++ b/server/test/api.test.js
+@@ -165,6 +165,12 @@ describe('with database "connected"', () => {
+   });
+ });
+ 
++describe('blob routes in disk mode', () => {
++  it('are switched off', async () => {
++    await request(app).post('/api/models/blob-token').send({}).expect(404);
++  });
++});
++
+ describe('with database down', () => {
+   it('fails fast with 503 instead of hanging', async () => {
+     const res = await request(app).get('/api/settings').expect(503);
+diff --git a/server/vercel.json b/server/vercel.json
+new file mode 100644
+index 0000000..26ae6d3
+--- /dev/null
++++ b/server/vercel.json
+@@ -0,0 +1,4 @@
++{
++  "framework": null,
++  "rewrites": [{ "source": "/(.*)", "destination": "/api" }]
++}
+-- 
+2.43.0
+
